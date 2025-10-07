@@ -8,10 +8,26 @@ namespace llama;
  */
 final class Connection
 {
+	/**
+	* @template T
+	* @param array<array-key,T> $a
+	* @psalm-assert array<string,T> $a
+	* @psalm-suppress UnusedReturnValue
+	*/
+	private static function assertStringKeys(array $a): array
+	{
+		foreach ($a as $k => $_) {
+			if (!is_string($k)) {
+				throw new \InvalidArgumentException('Array must have only string keys.');
+			}
+		}
+		return $a;
+	}
+
 	/** @var string */
 	private string $endpoint_url;
 
-	/** @var string|null */
+	/** @var non-empty-string|null */
 	private ?string $api_key;
 
 	/** @var string */
@@ -31,6 +47,7 @@ final class Connection
 	public function __construct(string $endpoint_url, ?string $api_key, string $model_name, int $timeout_seconds = 60)
 	{
 		$this->endpoint_url = \rtrim($endpoint_url, '/');
+		/** @psalm-suppress RiskyTruthyFalsyComparison */
 		$this->api_key = $api_key ?: null;
 		$this->model_name = $model_name;
 		$this->timeout_seconds = $timeout_seconds;
@@ -107,7 +124,7 @@ final class Connection
 			'Content-Type: application/json',
 		];
 
-		if (!empty($this->api_key))
+		if (is_string($this->api_key))
 		{
 			$headers[] = 'Authorization: Bearer ' . $this->api_key;
 		}
@@ -128,7 +145,7 @@ final class Connection
 		]);
 
 		$response_body = \curl_exec($ch);
-		if ($response_body === false)
+		if (!is_string($response_body))
 		{
 			$error = \curl_error($ch);
 			$code = \curl_errno($ch);
@@ -136,7 +153,7 @@ final class Connection
 			throw new \RuntimeException('HTTP-Request fehlgeschlagen: ' . $error, $code);
 		}
 
-		$http_code = (int) \curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+		$http_code = intval(\curl_getinfo($ch, CURLINFO_RESPONSE_CODE));
 		\curl_close($ch);
 
 		$data = \json_decode($response_body, true);
@@ -144,10 +161,11 @@ final class Connection
 		{
 			throw new \RuntimeException('Ungültige JSON-Antwort vom Server (HTTP ' . $http_code . ').');
 		}
+		self::assertStringKeys($data);
 
 		if ($http_code >= 400)
 		{
-			$message = $data['error']['message'] ?? ('HTTP-Fehler ' . $http_code);
+			$message = (isset($data['error']['message']) && is_string($data['error']['message'])) ? ($data['error']['message']) : ('HTTP-Fehler ' . $http_code);
 			throw new \RuntimeException('API-Fehler: ' . $message, $http_code);
 		}
 
@@ -172,7 +190,7 @@ final class Connection
 
 		$headers = "Content-Type: application/json\r\n";
 		$headers .= "Accept: text/event-stream\r\n";
-		if (!empty($this->api_key))
+		if (is_string($this->api_key))
 		{
 			$headers .= "Authorization: Bearer " . $this->api_key . "\r\n";
 		}
@@ -230,6 +248,12 @@ final class Session
 	/** @var int Grober Zeichensatz-Budget über alle Inhalte. 0 = unbegrenzt */
 	private int $max_history_chars;
 
+	public ?int $max_tokens;
+	public ?int $n_predict;
+	public ?float $temperature;
+	public ?float $top_p;
+	public ?bool $cache_prompt;
+
 	/**
 	 * Konstruktor (System-Prompt ist danach unveränderlich).
 	 *
@@ -238,13 +262,18 @@ final class Session
 	 * @param int $max_messages			Hard-Limit Anzahl Messages (inkl. System). 0 = kein Limit.
 	 * @param int $max_history_chars	Grobes Zeichensatzbudget. 0 = kein Limit.
 	 */
-	public function __construct(Connection $connection, string $system_prompt = '', int $max_messages = 64, int $max_history_chars = 120000)
+	public function __construct(Connection $connection, string $system_prompt = '', int $max_messages = 64, int $max_history_chars = 120000, ?int $max_tokens = null, ?int $n_predict = null, ?float $temperature = null, ?float $top_p = null, ?bool $cache_prompt = null)
 	{
 		$this->connection = $connection;
 		$this->system_prompt = $system_prompt;
 		$this->messages = [];
 		$this->max_messages = max(0, $max_messages);
 		$this->max_history_chars = max(0, $max_history_chars);
+		$this->max_tokens = $max_tokens;
+		$this->n_predict =$n_predict;
+		$this->temperature = $temperature;
+		$this->top_p = $top_p;
+		$this->cache_prompt = $cache_prompt;
 
 		if ($system_prompt !== '')
 		{
@@ -360,10 +389,10 @@ final class Session
 			throw $e;
 		}
 
-		$content = $data['choices'][0]['message']['content'] ?? null;
+		$content = (isset($data['choices'][0]['message']['content']) && is_string($data['choices'][0]['message']['content'])) ? $data['choices'][0]['message']['content'] : null;
 		if (!\is_string($content))
 		{
-			$content = $data['choices'][0]['text'] ?? null;
+			$content = (isset($data['choices'][0]['text']) && is_string($data['choices'][0]['text'])) ? $data['choices'][0]['text'] : null;
 		}
 		if (!\is_string($content))
 		{
@@ -430,11 +459,24 @@ final class Session
 	 */
 	private function buildChatPayload(bool $stream): array
 	{
-		return [
+		$r = [
 			'model' => $this->connection->getModelName(),
 			'messages' => $this->messages,
-			'stream' => $stream,
+			'stream' => $stream
 		];
+
+		if(!is_null($this->max_tokens))
+			$r["max_tokens"] = $this->max_tokens;
+		if(!is_null($this->n_predict))
+			$r["n_predict"] = $this->n_predict;
+		if(!is_null($this->temperature))
+			$r["temperature"] = $this->temperature;
+		if(!is_null($this->top_p))
+			$r["top_p"] = $this->top_p;
+		if(!is_null($this->cache_prompt))
+			$r["cache_prompt"] = $this->cache_prompt;
+
+		return $r;
 	}
 
 	/**
@@ -512,15 +554,11 @@ final class ResponseStream
 	private bool $done;
 
 	/**
-	 * @param resource $stream				Der zugrunde liegende lesbare Stream (SSE)
+	 * @param resource $stream					Der zugrunde liegende lesbare Stream (SSE)
 	 * @param callable(string):void $on_finish	Callback, das mit dem finalen Text aufgerufen wird
 	 */
 	public function __construct($stream, callable $on_finish)
 	{
-		if (!\is_resource($stream))
-		{
-			throw new \InvalidArgumentException('ResponseStream erwartet eine Stream-Ressource.');
-		}
 		$this->stream = $stream;
 		$this->buffer = '';
 		$this->on_finish = $on_finish;
@@ -547,9 +585,7 @@ final class ResponseStream
 	public function readDelta(): ?string
 	{
 		if ($this->done)
-		{
 			return null;
-		}
 
 		while (!\feof($this->stream))
 		{
@@ -560,23 +596,25 @@ final class ResponseStream
 				return null;
 			}
 
-			$trim = \trim($line);
-			if ($trim === '')
-			{
+			$line = \trim($line);
+			if ($line === '')
 				continue;
-			}
 
-			if (\stripos($trim, 'data:') === 0)
+			if (\stripos($line, 'data:') === 0)
 			{
-				$json = \ltrim(\substr($trim, 5));
-				if ($json === '[DONE]')
+				$json_str = \ltrim(\substr($line, 5));
+				if ($json_str === '[DONE]')
 				{
-					$this->finish();
+					$this->close();
 					return null;
 				}
 
-				$evt = \json_decode($json, true);
+				/** @psalm-suppress MixedAssignment */
+				$evt = \json_decode($json_str, true);
 				$delta = $evt['choices'][0]['delta']['content'] ?? '';
+				if(!is_string($delta))
+					throw new \Exception("delta is not a string");
+
 				if ($delta !== '')
 				{
 					$this->buffer .= $delta;
@@ -588,7 +626,7 @@ final class ResponseStream
 		}
 
 		// EOF
-		$this->finish();
+		$this->close();
 		return null;
 	}
 
@@ -605,9 +643,7 @@ final class ResponseStream
 		{
 			$delta = $this->readDelta();
 			if ($delta === null)
-			{
 				break;
-			}
 			$count += \strlen($delta);
 		}
 		return $count;
@@ -630,25 +666,15 @@ final class ResponseStream
 	 */
 	public function close(): void
 	{
-		@\fclose($this->stream);
-		$this->finish();
-	}
-
-	/**
-	 * Interner Abschluss: verhindert Doppelausführung und ruft das Callback auf.
-	 *
-	 * @return void
-	 */
-	private function finish(): void
-	{
 		if ($this->done)
-		{
 			return;
-		}
+
+		/** @psalm-suppress InvalidPropertyAssignmentValue */
+		@\fclose($this->stream);
+
 		$this->done = true;
 
 		$final_text = $this->buffer;
-		$this->buffer = '';
 
 		try
 		{
