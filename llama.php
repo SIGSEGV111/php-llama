@@ -12,7 +12,6 @@ final class Connection
 	* @template T
 	* @param array<array-key,T> $a
 	* @psalm-assert array<string,T> $a
-	* @psalm-suppress UnusedReturnValue
 	*/
 	private static function assertStringKeys(array $a): array
 	{
@@ -44,7 +43,7 @@ final class Connection
 	 * @param string $model_name		Modellbezeichnung, die im Request verwendet wird
 	 * @param int $timeout_seconds		Timeout in Sekunden für HTTP-Anfragen
 	 */
-	public function __construct(string $endpoint_url, ?string $api_key, string $model_name, int $timeout_seconds = 60)
+	public function __construct(string $endpoint_url, ?string $api_key = null, string $model_name = "local", int $timeout_seconds = 60)
 	{
 		$this->endpoint_url = \rtrim($endpoint_url, '/');
 		/** @psalm-suppress RiskyTruthyFalsyComparison */
@@ -609,7 +608,6 @@ final class ResponseStream
 					return null;
 				}
 
-				/** @psalm-suppress MixedAssignment */
 				$evt = \json_decode($json_str, true);
 				$delta = $evt['choices'][0]['delta']['content'] ?? '';
 				if(!is_string($delta))
